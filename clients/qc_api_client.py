@@ -18,7 +18,7 @@ class QCApiClient:
 
     def call(self, assignment_group: str, status: str) -> list[dict]:
         payload = {
-            "incident_numbers": [],
+            "ticket_numbers": [],
             "assignment_group": assignment_group,
             "start_date": None,
             "end_date": None,
@@ -81,18 +81,18 @@ class QCApiClient:
 
     def _flatten(self, data: dict, assignment_group: str, status: str) -> list[dict]:
         rows = []
-        for incident in data.get("results", []):
+        for ticket in data.get("results", []):
             base = {
-                "incident_number":  incident.get("incident_number"),
-                "assignment_group": incident.get("assignment_group"),
+                "ticket_number":  ticket.get("ticket_number"),
+                "assignment_group": ticket.get("assignment_group"),
                 "state":            status,
-                "incident_status":  incident.get("status"),
-                "summary_passed":   incident.get("summary", {}).get("Passed"),
-                "summary_failed":   incident.get("summary", {}).get("Failed"),
-                "summary_total":    incident.get("summary", {}).get("Total"),
+                "check_status":  ticket.get("status"),
+                "summary_passed":   ticket.get("summary", {}).get("Passed"),
+                "summary_failed":   ticket.get("summary", {}).get("Failed"),
+                "summary_total":    ticket.get("summary", {}).get("Total"),
             }
-            for check in incident.get("results", []):
-                details = check.get("details", {})
+            for check in ticket.get("results", []):
+                details = check.get("results", {})
                 rows.append({
                     **base,
                     "identifier":   check.get("identifier"),
@@ -100,9 +100,9 @@ class QCApiClient:
                     "check_status": check.get("status"),
                     "is_mandatory": check.get("is_mandatory"),
                     "message":      check.get("message"),
-                    "fix":          details.get("fix"),
-                    "priority":     details.get("priority"),
-                    "created_on":   details.get("created_on"),
-                    "resolved_at":  details.get("resolved_at"),
+                    "fix":          details.get("fix","NA"),
+                    "priority":     details.get("priority","NA"),
+                    "created_on":   details.get("created_on","NA"),
+                    "resolved_at":  details.get("resolved_at","NA"),
                 })
         return rows

@@ -130,12 +130,10 @@ def _log_job_run(
     failed = len(failed_pairs)
     successful = total - failed
 
-    if failed == 0:
-        status = "success"
-    elif successful == 0:
-        status = "failed"
+    if successful == 0:
+        status = "FAILED"
     else:
-        status = "partial"
+        status = "COMPLETED"
 
     payload = {
         "total_pairs":      total,

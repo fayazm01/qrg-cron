@@ -30,12 +30,12 @@ _GRANDTOT_LINK    = Font(bold=True, color="FFFFFF", underline="single")
 _PIVOT_HEADERS = ["Assignment Group", "State", "PASS", "FAIL", "Total"]
 
 _SUMMARY_HEADERS = [
-    "Incident Number", "Assignment Group", "State",
+    "Ticket Number", "Assignment Group", "State",
     "QC Status", "Total Checks", "Passed", "Failed", "Failed Checks",
 ]
 
 _DETAIL_HEADERS = [
-    "Incident Number", "Assignment Group", "State",
+    "Ticket Number", "Assignment Group", "State",
     "Check Name", "Check Status", "Mandatory",
     "Message", "Fix", "Priority", "Created On", "Resolved At",
 ]
@@ -60,12 +60,19 @@ def build(records: list[dict]) -> bytes | None:
         pair_anchor.setdefault(key, row_num)
         group_anchor.setdefault(grp, row_num)
 
+    incident_status: dict[str, str] = {}  # ticket_number -> "Success"/"Failure"
+    for r in records:
+        tn = r.get("ticket_number", "")
+        if tn and tn not in incident_status:
+            failed = r.get("summary_failed") or 0
+            incident_status[tn] = "Failure" if int(failed) > 0 else "Success"
+
     ws_pivot = wb.active
     ws_pivot.title = "Pivot"
     _build_pivot(ws_pivot, records, pair_anchor, group_anchor)
 
     ws_summary = wb.create_sheet("Summary")
-    _build_summary(ws_summary, records)
+    _build_summary(ws_summary, records, incident_status)
 
     ws_details = wb.create_sheet("Details")
     _build_details(ws_details, records)
@@ -73,8 +80,8 @@ def build(records: list[dict]) -> bytes | None:
     buffer = io.BytesIO()
     wb.save(buffer)
 
-    incident_count = len({r.get("incident_number") for r in records})
-    logger.info("Excel report built: %d incidents, %d check rows", incident_count, len(records))
+    ticket_count = len({r.get("ticket_number") for r in records})
+    logger.info("Excel report built: %d tickets, %d check rows", ticket_count, len(records))
     return buffer.getvalue()
 
 
@@ -168,16 +175,16 @@ def _pivot_grand_total(ws, passes: int, fails: int) -> None:
     cell.font = _GRANDTOT_LINK
 
 
-def _build_summary(ws, records: list[dict]) -> None:
-    incidents: dict[str, dict] = {}
+def _build_summary(ws, records: list[dict], incident_status: dict[str, str]) -> None:
+    tickets: dict[str, dict] = {}
     for r in records:
-        inc = r.get("incident_number", "")
-        if inc not in incidents:
-            incidents[inc] = {
-                "incident_number":  r.get("incident_number"),
+        tn = r.get("ticket_number", "")
+        if tn not in tickets:
+            tickets[tn] = {
+                "ticket_number":    r.get("ticket_number"),
                 "assignment_group": r.get("assignment_group"),
                 "state":            r.get("state"),
-                "incident_status":  r.get("incident_status"),
+                "ticket_status":    incident_status.get(tn, ""),
                 "summary_total":    r.get("summary_total"),
                 "summary_passed":   r.get("summary_passed"),
                 "summary_failed":   r.get("summary_failed"),
@@ -186,23 +193,23 @@ def _build_summary(ws, records: list[dict]) -> None:
         if r.get("check_status") == "FAIL":
             check = r.get("check_name") or r.get("identifier") or ""
             if check:
-                incidents[inc]["failed_checks"].append(check)
+                tickets[tn]["failed_checks"].append(check)
 
     _write_header(ws, _SUMMARY_HEADERS)
 
-    for data in incidents.values():
+    for data in tickets.values():
         ws.append([
-            data["incident_number"],
+            data["ticket_number"],
             data["assignment_group"],
             data["state"],
-            data["incident_status"],
+            data["ticket_status"],
             data["summary_total"],
             data["summary_passed"],
             data["summary_failed"],
             ", ".join(data["failed_checks"]),
         ])
         row_idx = ws.max_row
-        _colour_cell(ws.cell(row=row_idx, column=4), data["incident_status"])
+        _colour_cell(ws.cell(row=row_idx, column=4), data["ticket_status"])
         if data["summary_failed"] and int(data["summary_failed"]) > 0:
             ws.cell(row=row_idx, column=7).fill = _FAIL_FILL
 
@@ -214,7 +221,7 @@ def _build_details(ws, records: list[dict]) -> None:
 
     for r in records:
         ws.append([
-            r.get("incident_number"),
+            r.get("ticket_number"),
             r.get("assignment_group"),
             r.get("state"),
             r.get("check_name"),
