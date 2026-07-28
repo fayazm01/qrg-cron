@@ -14,22 +14,14 @@ logger = logging.getLogger(__name__)
 class QCApiClient:
     def __init__(self) -> None:
         self.base_url = os.getenv("QC_API_BASE_URL", "").rstrip("/")
-        self.timeout = int(os.getenv("QC_API_TIMEOUT", "30"))
+        self.timeout = int(os.getenv("QC_API_TIMEOUT", "60"))
 
-    def call(self, assignment_group: str, status: str) -> list[dict]:
-        payload = {
-            "ticket_numbers": [],
-            "assignment_group": assignment_group,
-            "start_date": None,
-            "end_date": None,
-            "state": status,
-            "created_by": "system",
-            "requestor_email": None,
-        }
+    def call(self, assignment_group: str) -> list[dict]:
+        payload = {"assignment_group": assignment_group}
 
         logger.info(
-            "event=API_CALL assignment_group=%r status=%r payload=%s",
-            assignment_group, status, payload,
+            "event=API_CALL assignment_group=%r payload=%s",
+            assignment_group, payload,
         )
 
         try:
@@ -43,16 +35,15 @@ class QCApiClient:
             response.raise_for_status()
         except requests.Timeout:
             raise TimeoutError(
-                f"Request timed out after {self.timeout}s "
-                f"for ({assignment_group!r}, {status!r})"
+                f"Request timed out after {self.timeout}s for {assignment_group!r}"
             )
         except requests.ConnectionError as e:
             raise ConnectionError(
-                f"Connection error for ({assignment_group!r}, {status!r}): {e}"
+                f"Connection error for {assignment_group!r}: {e}"
             )
         except requests.HTTPError as e:
             raise RuntimeError(
-                f"HTTP {e.response.status_code} for ({assignment_group!r}, {status!r}): "
+                f"HTTP {e.response.status_code} for {assignment_group!r}: "
                 f"{e.response.text[:300]}"
             )
 
@@ -60,39 +51,44 @@ class QCApiClient:
             data = response.json()
         except ValueError:
             raise ValueError(
-                f"JSON decode failed for ({assignment_group!r}, {status!r}): "
+                f"JSON decode failed for {assignment_group!r}: "
                 f"{response.text[:300]}"
             )
 
         if not isinstance(data, dict) or "results" not in data:
             raise ValueError(
-                f"Unexpected response shape for ({assignment_group!r}, {status!r}): "
+                f"Unexpected response shape for {assignment_group!r}: "
                 f"{str(data)[:300]}"
             )
 
         logger.info(
-            "event=API_RESPONSE assignment_group=%r status=%r total=%s success=%s failure=%s api_status=%r",
-            assignment_group, status,
+            "event=API_RESPONSE assignment_group=%r total=%s success=%s failure=%s api_status=%r",
+            assignment_group,
             data.get("total"), data.get("success_count"), data.get("failure_count"),
             data.get("status"),
         )
 
-        return self._flatten(data, assignment_group, status)
+        return self._flatten(data, assignment_group)
 
-    def _flatten(self, data: dict, assignment_group: str, status: str) -> list[dict]:
+    def _flatten(self, data: dict, assignment_group: str) -> list[dict]:
         rows = []
         for ticket in data.get("results", []):
+            if ticket.get("status") != "Success":
+                logger.warning(
+                    "event=TICKET_SKIPPED assignment_group=%r ticket=%r eval_status=%r",
+                    assignment_group, ticket.get("ticket_number"), ticket.get("status"),
+                )
+                continue
             base = {
-                "ticket_number":  ticket.get("ticket_number"),
-                "assignment_group": ticket.get("assignment_group"),
-                "state":            status,
-                "check_status":  ticket.get("status"),
+                "ticket_number":    ticket.get("ticket_number"),
+                "assignment_group": ticket.get("assignment_group") or assignment_group,
+                "state":            ticket.get("state"),
                 "summary_passed":   ticket.get("summary", {}).get("Passed"),
                 "summary_failed":   ticket.get("summary", {}).get("Failed"),
                 "summary_total":    ticket.get("summary", {}).get("Total"),
             }
             for check in ticket.get("results", []):
-                details = check.get("results", {})
+                details = check.get("details", {})
                 rows.append({
                     **base,
                     "identifier":   check.get("identifier"),
@@ -100,9 +96,9 @@ class QCApiClient:
                     "check_status": check.get("status"),
                     "is_mandatory": check.get("is_mandatory"),
                     "message":      check.get("message"),
-                    "fix":          details.get("fix","NA"),
-                    "priority":     details.get("priority","NA"),
-                    "created_on":   details.get("created_on","NA"),
-                    "resolved_at":  details.get("resolved_at","NA"),
+                    "fix":          details.get("fix", "NA"),
+                    "priority":     details.get("priority", "NA"),
+                    "created_on":   details.get("created_on", "NA"),
+                    "resolved_at":  details.get("resolved_at", "NA"),
                 })
         return rows

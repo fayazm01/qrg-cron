@@ -1,0 +1,166 @@
+{
+  "total": 2,
+  "success_count": 2,
+  "failure_count": 0,
+  "results": [
+    {
+      "ticket_number": "INC06977248",
+      "state": "On Hold",
+      "ticket_url": "https://test.service-now.com/nav_to.do?uri=incident.do?sys_id=INC06977248",
+      "assignment_group": "GBL-ELSP L2",
+      "status": "Success",
+      "summary": {
+        "Passed": 2,
+        "Failed": 1,
+        "Passed with warnings": 0,
+        "NA": 1,
+        "Total": 4
+      },
+      "grading": {
+        "Obtained Score": 4,
+        "Maximum Score": 6,
+        "Quality Percentage": 66.67,
+        "Grade": "D",
+        "Remarks": "Needs Improvement"
+      },
+      "check_details": [
+        {
+          "check_name": "Closure Comments Check",
+          "check_description": "Validates whether resolution notes contain all required sections: Problem, RCA, and Resolution, ensuring proper ticket closure documentation."
+        },
+        {
+          "check_name": "Comments Quality Check",
+          "check_description": "Verifies that updates are meaningful and detailed by checking if the comment length meets the minimum required threshold 100 characters."
+        },
+        {
+          "check_name": "Comments Update Check",
+          "check_description": "Checks whether the ticket has the required number of work note updates during the previous week."
+        },
+        {
+          "check_name": "Missed Updates Check",
+          "check_description": "Checks whether the assignee has responded to user queries within 24 hours, ensuring timely communication."
+        }
+      ],
+      "results": [
+        {
+          "identifier": "CLOSURE_COMMENTS",
+          "status": "NA",
+          "message": "Not applicable for non-closed tickets",
+          "check_name": "Closure Comments Check",
+          "is_mandatory": true
+        },
+        {
+          "identifier": "COMMENTS_QUALITY",
+          "status": "PASS",
+          "message": "Comment quality check passed",
+          "details": {
+            "length": 1165,
+            "min_required": 100
+          },
+          "check_name": "Comments Quality Check",
+          "is_mandatory": true
+        },
+        {
+          "identifier": "COMMENTS_UPDATE",
+          "status": "PASS",
+          "message": "Comments updated as expected",
+          "details": {
+            "count": 2,
+            "required": 2
+          },
+          "check_name": "Comments Update Check",
+          "is_mandatory": true
+        },
+        {
+          "identifier": "MISSED_COMMENTS",
+          "status": "FAIL",
+          "message": "Comments missed",
+          "details": {},
+          "check_name": "Missed Updates Check",
+          "is_mandatory": true
+        }
+      ],
+      "mail_status": "Notification not requested yet"
+    },
+    {
+      "ticket_number": "INC06967228",
+      "state": "On Hold",
+      "ticket_url": "https://test.service-now.com/nav_to.do?uri=incident.do?sys_id=INC06967228",
+      "assignment_group": "GBL-ELSP L2",
+      "status": "Success",
+      "summary": {
+        "Passed": 1,
+        "Failed": 2,
+        "Passed with warnings": 0,
+        "NA": 1,
+        "Total": 4
+      },
+      "grading": {
+        "Obtained Score": 2,
+        "Maximum Score": 6,
+        "Quality Percentage": 33.33,
+        "Grade": "F",
+        "Remarks": "Poor"
+      },
+      "check_details": [
+        {
+          "check_name": "Closure Comments Check",
+          "check_description": "Validates whether resolution notes contain all required sections: Problem, RCA, and Resolution, ensuring proper ticket closure documentation."
+        },
+        {
+          "check_name": "Comments Quality Check",
+          "check_description": "Verifies that updates are meaningful and detailed by checking if the comment length meets the minimum required threshold 100 characters."
+        },
+        {
+          "check_name": "Comments Update Check",
+          "check_description": "Checks whether the ticket has the required number of work note updates during the previous week."
+        },
+        {
+          "check_name": "Missed Updates Check",
+          "check_description": "Checks whether the assignee has responded to user queries within 24 hours, ensuring timely communication."
+        }
+      ],
+      "results": [
+        {
+          "identifier": "CLOSURE_COMMENTS",
+          "status": "NA",
+          "message": "Not applicable for non-closed tickets",
+          "check_name": "Closure Comments Check",
+          "is_mandatory": true
+        },
+        {
+          "identifier": "COMMENTS_QUALITY",
+          "status": "PASS",
+          "message": "Comment quality check passed",
+          "details": {
+            "length": 491,
+            "min_required": 100
+          },
+          "check_name": "Comments Quality Check",
+          "is_mandatory": true
+        },
+        {
+          "identifier": "COMMENTS_UPDATE",
+          "status": "FAIL",
+          "message": "Insufficient comments",
+          "details": {
+            "count": 1,
+            "required": 2
+          },
+          "check_name": "Comments Update Check",
+          "is_mandatory": true
+        },
+        {
+          "identifier": "MISSED_COMMENTS",
+          "status": "FAIL",
+          "message": "Comments missed",
+          "details": {},
+          "check_name": "Missed Updates Check",
+          "is_mandatory": true
+        }
+      ],
+      "mail_status": "Notification not requested yet"
+    }
+  ],
+  "status": "Bulk evaluation completed successfully"
+}
