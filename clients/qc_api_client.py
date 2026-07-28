@@ -79,13 +79,23 @@ class QCApiClient:
                     assignment_group, ticket.get("ticket_number"), ticket.get("status"),
                 )
                 continue
+            grading = ticket.get("grading", {})
+            summary = ticket.get("summary", {})
             base = {
-                "ticket_number":    ticket.get("ticket_number"),
-                "assignment_group": ticket.get("assignment_group") or assignment_group,
-                "state":            ticket.get("state"),
-                "summary_passed":   ticket.get("summary", {}).get("Passed"),
-                "summary_failed":   ticket.get("summary", {}).get("Failed"),
-                "summary_total":    ticket.get("summary", {}).get("Total"),
+                "ticket_number":     ticket.get("ticket_number"),
+                "ticket_url":        ticket.get("ticket_url"),
+                "assignment_group":  ticket.get("assignment_group") or assignment_group,
+                "state":             ticket.get("state"),
+                "summary_passed":    summary.get("Passed"),
+                "summary_failed":    summary.get("Failed"),
+                "summary_na":        summary.get("NA"),
+                "summary_warnings":  summary.get("Passed with warnings"),
+                "summary_total":     summary.get("Total"),
+                "obtained_score":    grading.get("Obtained Score"),
+                "max_score":         grading.get("Maximum Score"),
+                "quality_pct":       grading.get("Quality Percentage"),
+                "grade":             grading.get("Grade"),
+                "remarks":           grading.get("Remarks"),
             }
             for check in ticket.get("results", []):
                 details = check.get("details", {})
