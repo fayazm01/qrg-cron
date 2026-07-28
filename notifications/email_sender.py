@@ -9,12 +9,19 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 
-def send_email(receivers: list[str], subject: str, body: str) -> None:
+def send_email(
+    receivers: list[str],
+    subject: str,
+    body: str,
+    html_body: str | None = None,
+) -> None:
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = os.getenv("SMTP_SENDER")
     msg["To"] = ",".join(receivers)
     msg.set_content(body)
+    if html_body:
+        msg.add_alternative(html_body, subtype="html")
 
     _send(msg, receivers)
 
@@ -25,12 +32,15 @@ def send_email_with_attachment(
     body: str,
     attachment_bytes: bytes,
     attachment_filename: str,
+    html_body: str | None = None,
 ) -> None:
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = os.getenv("SMTP_SENDER")
     msg["To"] = ",".join(receivers)
     msg.set_content(body)
+    if html_body:
+        msg.add_alternative(html_body, subtype="html")
     msg.add_attachment(
         attachment_bytes,
         maintype="application",
