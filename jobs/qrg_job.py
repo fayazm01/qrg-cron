@@ -34,14 +34,18 @@ def execute(job_id: int) -> None:
     api_client = QCApiClient()
     all_records: list[dict] = []
     failed_groups: list[tuple[str, str]] = []
+    api_success_total = 0
+    api_ticket_total  = 0
 
     for group in groups:
         try:
-            records = api_client.call(group)
+            records, sc, tot = api_client.call(group)
             all_records.extend(records)
+            api_success_total += sc
+            api_ticket_total  += tot
             logger.info(
-                "event=API_SUCCESS job_name=%s group=%s records=%d",
-                config.job_name, group, len(records),
+                "event=API_SUCCESS job_name=%s group=%s records=%d success=%d total=%d",
+                config.job_name, group, len(records), sc, tot,
             )
         except Exception as e:
             logger.error(
@@ -67,7 +71,10 @@ def execute(job_id: int) -> None:
         subject += " [PARTIAL]"
 
     filename = f"{config.job_name}_{run_time.strftime('%Y-%m-%d_%H%M')}.xlsx"
-    body_plain, body_html = _build_body(config.job_name, run_time, all_records, groups, failed_groups)
+    body_plain, body_html = _build_body(
+        config.job_name, run_time, all_records, groups, failed_groups,
+        api_success_total, api_ticket_total,
+    )
 
     try:
         if report_bytes:
@@ -105,40 +112,67 @@ def _build_body(
     all_records: list[dict],
     groups: list[str],
     failed_groups: list[tuple[str, str]],
+    api_success_total: int,
+    api_ticket_total: int,
 ) -> tuple[str, str]:
     run_ts = run_time.strftime("%Y-%m-%d %H:%M:%S")
     successful_groups = len(groups) - len(failed_groups)
 
-    # Ticket-level pass/fail: a ticket fails if any check row is FAIL
-    ticket_status: dict[str, str] = {}
-    for r in all_records:
-        tn = r.get("ticket_number", "")
-        if not tn:
-            continue
-        if tn not in ticket_status:
-            ticket_status[tn] = "PASS"
-        if r.get("check_status") == "FAIL":
-            ticket_status[tn] = "FAIL"
-
-    total_tickets  = len(ticket_status)
-    failed_tickets = sum(1 for s in ticket_status.values() if s == "FAIL")
-    passed_tickets = total_tickets - failed_tickets
+    # Ticket counts from API response totals
+    total_tickets  = api_ticket_total
+    passed_tickets = api_success_total
+    failed_tickets = total_tickets - passed_tickets
     pass_rate      = f"{passed_tickets / total_tickets:.0%}" if total_tickets else "N/A"
 
-    # Check-level counts per assignment group
-    group_stats: dict[str, dict] = defaultdict(lambda: {"PASS": 0, "FAIL": 0})
+    # Check-level counts and quality stats per assignment group
+    group_stats: dict[str, dict] = defaultdict(lambda: {"PASS": 0, "FAIL": 0, "quality": []})
     for r in all_records:
         grp = r.get("assignment_group", "Unknown")
         cs = r.get("check_status", "")
         if cs in ("PASS", "FAIL"):
             group_stats[grp][cs] += 1
 
+    # Per-ticket grading (deduplicated — grading fields repeat on every check row)
+    ticket_grades: dict[str, dict] = {}
+    for r in all_records:
+        tn = r.get("ticket_number", "")
+        if tn and tn not in ticket_grades:
+            ticket_grades[tn] = {
+                "grade":       r.get("grade"),
+                "quality_pct": r.get("quality_pct"),
+                "group":       r.get("assignment_group", "Unknown"),
+            }
+
+    grade_counts: dict[str, int] = defaultdict(int)
+    group_quality: dict[str, list] = defaultdict(list)
+    quality_all: list[float] = []
+    for td in ticket_grades.values():
+        if td["grade"]:
+            grade_counts[td["grade"]] += 1
+        if td["quality_pct"] is not None:
+            quality_all.append(td["quality_pct"])
+            group_quality[td["group"]].append(td["quality_pct"])
+
+    avg_quality = sum(quality_all) / len(quality_all) if quality_all else None
+    group_avg_quality = {
+        g: sum(vals) / len(vals) for g, vals in group_quality.items()
+    }
+
+    grading_stats = {
+        "grade_counts":      dict(grade_counts),
+        "avg_quality":       avg_quality,
+        "group_avg_quality": group_avg_quality,
+    }
+
     args = (
         job_name, run_ts, successful_groups, groups, failed_groups,
         total_tickets, passed_tickets, failed_tickets, pass_rate,
-        group_stats, all_records,
+        group_stats, all_records, grading_stats,
     )
     return _build_plain(*args), _build_html(*args)
+
+
+_GRADE_LABELS = {"A": "Excellent", "B": "Good", "C": "Average", "D": "Needs Improvement", "F": "Poor"}
 
 
 def _build_plain(
@@ -153,27 +187,46 @@ def _build_plain(
     pass_rate: str,
     group_stats: dict,
     all_records: list[dict],
+    grading_stats: dict,
 ) -> str:
     groups_note = f"  ({len(failed_groups)} failed)" if failed_groups else ""
+    avg_q = grading_stats["avg_quality"]
+    avg_q_str = f"{avg_q:.1f}%" if avg_q is not None else "N/A"
+
     lines = [
         f"QRG Quality Check Report — {job_name}",
-        f"Run Time : {run_ts} UTC",
-        f"Groups   : {successful_groups} / {len(groups)} fetched{groups_note}",
-        f"Tickets  : {total_tickets} reviewed — {passed_tickets} passed, "
+        f"Run Time    : {run_ts} UTC",
+        f"Groups      : {successful_groups} / {len(groups)} fetched{groups_note}",
+        f"Tickets     : {total_tickets} reviewed — {passed_tickets} passed, "
         f"{failed_tickets} failed ({pass_rate} pass rate)",
+        f"Avg Quality : {avg_q_str}",
     ]
+
+    grade_counts = grading_stats["grade_counts"]
+    if grade_counts:
+        badges = "  ".join(
+            f"{g}:{grade_counts[g]}" for g in ("A", "B", "C", "D", "F") if grade_counts.get(g)
+        )
+        lines.append(f"Grades      : {badges}")
 
     if all_records:
         col = 40
-        lines.append(f"\n{'Assignment Group':<{col}} {'PASS':>6} {'FAIL':>6} {'Total':>7}")
-        lines.append(f"{'-' * col} {'------':>6} {'------':>6} {'-------':>7}")
+        group_avg_quality = grading_stats["group_avg_quality"]
+        lines.append(
+            f"\n{'Assignment Group':<{col}} {'PASS':>6} {'FAIL':>6} {'Total':>7} {'Avg Quality':>12}"
+        )
+        lines.append(f"{'-' * col} {'------':>6} {'------':>6} {'-------':>7} {'------------':>12}")
         for grp in sorted(group_stats):
             p = group_stats[grp]["PASS"]
             f = group_stats[grp]["FAIL"]
-            lines.append(f"{grp:<{col}} {p:>6} {f:>6} {p + f:>7}")
+            aq = group_avg_quality.get(grp)
+            aq_str = f"{aq:.1f}%" if aq is not None else "N/A"
+            lines.append(f"{grp:<{col}} {p:>6} {f:>6} {p + f:>7} {aq_str:>12}")
         grand_p = sum(v["PASS"] for v in group_stats.values())
         grand_f = sum(v["FAIL"] for v in group_stats.values())
-        lines.append(f"{'GRAND TOTAL':<{col}} {grand_p:>6} {grand_f:>6} {grand_p + grand_f:>7}")
+        lines.append(
+            f"{'GRAND TOTAL':<{col}} {grand_p:>6} {grand_f:>6} {grand_p + grand_f:>7} {avg_q_str:>12}"
+        )
 
     if failed_groups:
         lines.append("\nGroups not fetched (API error):")
@@ -194,6 +247,15 @@ def _build_plain(
     return "\n".join(lines)
 
 
+_GRADE_STYLES = {
+    "A": ("background:#C6EFCE;", "color:#375623;"),
+    "B": ("background:#C6EFCE;", "color:#375623;"),
+    "C": ("background:#FFEB9C;", "color:#7D6608;"),
+    "D": ("background:#FFC7CE;", "color:#9C0006;"),
+    "F": ("background:#FFC7CE;", "color:#9C0006;"),
+}
+
+
 def _build_html(
     job_name: str,
     run_ts: str,
@@ -206,6 +268,7 @@ def _build_html(
     pass_rate: str,
     group_stats: dict,
     all_records: list[dict],
+    grading_stats: dict,
 ) -> str:
     groups_note = (
         f'<span style="color:#C00000;font-size:12px;"> ({len(failed_groups)} failed)</span>'
@@ -215,18 +278,64 @@ def _build_html(
     fail_lbl_clr = "#9C0006" if failed_tickets > 0 else "#666"
     fail_num_clr = "#9C0006" if failed_tickets > 0 else "#333"
 
+    avg_q = grading_stats["avg_quality"]
+    avg_q_str = f"{avg_q:.1f}%" if avg_q is not None else "N/A"
+    avg_q_clr = "#2F5496" if avg_q is None else (
+        "#375623" if avg_q >= 70 else "#9C0006" if avg_q < 50 else "#7D6608"
+    )
+
+    # Grade distribution pills
+    grade_counts = grading_stats["grade_counts"]
+    grade_pills = ""
+    for g in ("A", "B", "C", "D", "F"):
+        count = grade_counts.get(g, 0)
+        bg, fg = _GRADE_STYLES.get(g, ("background:#eee;", "color:#333;"))
+        opacity = "1" if count > 0 else "0.35"
+        label = _GRADE_LABELS.get(g, g)
+        grade_pills += (
+            f'<span title="{label}" style="{bg}{fg}opacity:{opacity};'
+            f'display:inline-block;padding:4px 10px;border-radius:4px;'
+            f'font-weight:bold;font-size:13px;margin-right:6px;">'
+            f'{g}&nbsp;&nbsp;{count}</span>'
+        )
+
+    quality_section = ""
+    if all_records:
+        quality_section = f"""
+<table cellspacing="8" cellpadding="0" style="width:100%;margin-top:8px;margin-bottom:4px;">
+  <tr>
+    <td style="padding:16px;border:1px solid #ddd;text-align:center;width:28%;vertical-align:middle;">
+      <div style="font-size:11px;color:#666;text-transform:uppercase;letter-spacing:0.5px;">Avg Quality Score</div>
+      <div style="font-size:28px;font-weight:bold;color:{avg_q_clr};margin-top:4px;">{avg_q_str}</div>
+    </td>
+    <td style="padding:16px;border:1px solid #ddd;vertical-align:middle;">
+      <div style="font-size:11px;color:#666;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:10px;">Grade Distribution</div>
+      <div>{grade_pills}</div>
+    </td>
+  </tr>
+</table>"""
+
     # Per-group table rows
+    group_avg_quality = grading_stats["group_avg_quality"]
     group_rows = ""
     for grp in sorted(group_stats):
         p = group_stats[grp]["PASS"]
         f = group_stats[grp]["FAIL"]
         fail_bg = "background:#FFC7CE;" if f > 0 else ""
+        aq = group_avg_quality.get(grp)
+        aq_str = f"{aq:.1f}%" if aq is not None else "—"
+        aq_clr = (
+            "color:#375623;" if aq is not None and aq >= 70
+            else "color:#9C0006;" if aq is not None and aq < 50
+            else "color:#7D6608;"
+        )
         group_rows += (
             f'<tr>'
             f'<td style="padding:6px 10px;border:1px solid #ddd;">{grp}</td>'
             f'<td style="padding:6px 10px;border:1px solid #ddd;text-align:center;background:#C6EFCE;">{p}</td>'
             f'<td style="padding:6px 10px;border:1px solid #ddd;text-align:center;{fail_bg}">{f}</td>'
             f'<td style="padding:6px 10px;border:1px solid #ddd;text-align:center;">{p + f}</td>'
+            f'<td style="padding:6px 10px;border:1px solid #ddd;text-align:center;font-weight:bold;{aq_clr}">{aq_str}</td>'
             f'</tr>'
         )
     grand_p = sum(v["PASS"] for v in group_stats.values())
@@ -237,6 +346,7 @@ def _build_html(
         f'<td style="padding:6px 10px;border:1px solid #2F5496;text-align:center;">{grand_p}</td>'
         f'<td style="padding:6px 10px;border:1px solid #2F5496;text-align:center;">{grand_f}</td>'
         f'<td style="padding:6px 10px;border:1px solid #2F5496;text-align:center;">{grand_p + grand_f}</td>'
+        f'<td style="padding:6px 10px;border:1px solid #2F5496;text-align:center;">{avg_q_str}</td>'
         f'</tr>'
     )
 
@@ -250,6 +360,7 @@ def _build_html(
             '<th style="padding:8px 10px;text-align:center;border:1px solid #2F5496;">PASS</th>'
             '<th style="padding:8px 10px;text-align:center;border:1px solid #2F5496;">FAIL</th>'
             '<th style="padding:8px 10px;text-align:center;border:1px solid #2F5496;">Total Checks</th>'
+            '<th style="padding:8px 10px;text-align:center;border:1px solid #2F5496;">Avg Quality</th>'
             '</tr></thead>'
             f'<tbody>{group_rows}</tbody>'
             '</table>'
@@ -307,7 +418,7 @@ def _build_html(
   </tr>
 </table>
 
-<table cellspacing="8" cellpadding="0" style="width:100%;margin-bottom:8px;">
+<table cellspacing="8" cellpadding="0" style="width:100%;margin-bottom:4px;">
   <tr>
     <td style="padding:16px;border:1px solid #ddd;text-align:center;width:24%;">
       <div style="font-size:11px;color:#666;text-transform:uppercase;letter-spacing:0.5px;">Tickets Reviewed</div>
@@ -328,6 +439,7 @@ def _build_html(
   </tr>
 </table>
 
+{quality_section}
 {group_section}
 {failed_section}
 {footer}

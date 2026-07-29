@@ -68,7 +68,8 @@ class QCApiClient:
             data.get("status"),
         )
 
-        return self._flatten(data, assignment_group)
+        rows = self._flatten(data, assignment_group)
+        return rows, data.get("success_count", 0), data.get("total", 0)
 
     def _flatten(self, data: dict, assignment_group: str) -> list[dict]:
         rows = []
