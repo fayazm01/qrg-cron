@@ -58,7 +58,7 @@ QRG-cron/
 ### 1. Clone and create a virtual environment
 
 ```bash
-git clone <repo-url>
+git clone https://github.com/fayazm01/qrg-cron
 cd QRG-cron
 
 python -m venv .venv
