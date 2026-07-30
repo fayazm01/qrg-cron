@@ -3,22 +3,33 @@ import logging
 import urllib3
 
 import requests
-from dotenv import load_dotenv
+
+from constants import SUCCESS
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-
-load_dotenv()
 logger = logging.getLogger(__name__)
+
+_MAX_ERROR_PREVIEW       = 300
+_DEFAULT_TIMEOUT_SECONDS = 60
+
+
+class ApiCallError(Exception):
+    pass
 
 
 class QCApiClient:
     def __init__(self) -> None:
         self.base_url = os.getenv("QC_API_BASE_URL", "").rstrip("/")
-        self.timeout = int(os.getenv("QC_API_TIMEOUT", "60"))
+        self.timeout  = int(os.getenv("QC_API_TIMEOUT", str(_DEFAULT_TIMEOUT_SECONDS)))
 
     def call(self, assignment_group: str, state: str) -> tuple[list[dict], int, int]:
-        payload = {"assignment_group": assignment_group, "state": state}
+        if not assignment_group or not state:
+            raise ValueError(
+                f"assignment_group and state must be non-empty strings, "
+                f"got {assignment_group!r} and {state!r}"
+            )
 
+        payload = {"assignment_group": assignment_group, "state": state}
         logger.info(
             "event=API_CALL assignment_group=%r state=%r payload=%s",
             assignment_group, state, payload,
@@ -34,31 +45,29 @@ class QCApiClient:
             )
             response.raise_for_status()
         except requests.Timeout:
-            raise TimeoutError(
+            raise ApiCallError(
                 f"Request timed out after {self.timeout}s for {assignment_group!r}"
             )
         except requests.ConnectionError as e:
-            raise ConnectionError(
-                f"Connection error for {assignment_group!r}: {e}"
-            )
+            raise ApiCallError(f"Connection error for {assignment_group!r}: {e}")
         except requests.HTTPError as e:
-            raise RuntimeError(
+            raise ApiCallError(
                 f"HTTP {e.response.status_code} for {assignment_group!r}: "
-                f"{e.response.text[:300]}"
+                f"{e.response.text[:_MAX_ERROR_PREVIEW]}"
             )
 
         try:
             data = response.json()
         except ValueError:
-            raise ValueError(
+            raise ApiCallError(
                 f"JSON decode failed for {assignment_group!r}: "
-                f"{response.text[:300]}"
+                f"{response.text[:_MAX_ERROR_PREVIEW]}"
             )
 
         if not isinstance(data, dict) or "results" not in data:
-            raise ValueError(
+            raise ApiCallError(
                 f"Unexpected response shape for {assignment_group!r}: "
-                f"{str(data)[:300]}"
+                f"{str(data)[:_MAX_ERROR_PREVIEW]}"
             )
 
         logger.info(
@@ -74,7 +83,7 @@ class QCApiClient:
     def _flatten(self, data: dict, assignment_group: str, state: str) -> list[dict]:
         rows = []
         for ticket in data.get("results", []):
-            if ticket.get("status") != "Success":
+            if ticket.get("status") != SUCCESS:
                 logger.warning(
                     "event=TICKET_SKIPPED assignment_group=%r ticket=%r eval_status=%r",
                     assignment_group, ticket.get("ticket_number"), ticket.get("status"),

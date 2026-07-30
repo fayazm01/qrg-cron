@@ -11,6 +11,9 @@ from models.job_config import JobConfig
 
 logger = logging.getLogger(__name__)
 
+_MISFIRE_GRACE_SECONDS = 60
+_UNKNOWN_JOB_NAME      = "<unknown>"
+
 
 def register_jobs(scheduler: BlockingScheduler, db: AIMSMetaDB) -> int:
     rows = db.get_all_enabled_jobs()
@@ -21,7 +24,7 @@ def register_jobs(scheduler: BlockingScheduler, db: AIMSMetaDB) -> int:
 
     count = 0
     for row in rows:
-        job_name = row.get("job_name", "<unknown>")
+        job_name = row.get("job_name", _UNKNOWN_JOB_NAME)
         try:
             config = JobConfig.from_db_row(row)
             trigger = CronTrigger.from_crontab(config.cron_expression)
@@ -32,8 +35,10 @@ def register_jobs(scheduler: BlockingScheduler, db: AIMSMetaDB) -> int:
                 id=config.job_name,
                 name=config.job_name,
                 replace_existing=True,
-                misfire_grace_time=60,
+                misfire_grace_time=_MISFIRE_GRACE_SECONDS,
             )
+            if scheduler.get_job(config.job_name):
+                logger.warning("event=JOB_DUPLICATE job=%s — already registered, replaced", config.job_name)
             next_run = croniter(config.cron_expression, datetime.now(timezone.utc)).get_next(datetime)
             logger.info(
                 "Registered job=%s cron=%r — next run at %s",

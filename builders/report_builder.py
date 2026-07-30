@@ -6,30 +6,27 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from constants import BLUE_HEADER, FAIL, FAILURE, GRADE_COLOUR, GREEN_PASS, NA, PASS, RED_FAIL, SUCCESS, YELLOW_WARN
+
 logger = logging.getLogger(__name__)
 
 # ── Styles ────────────────────────────────────────────────────────────────────
 _HEADER_FONT   = Font(bold=True, color="FFFFFF")
-_HEADER_FILL   = PatternFill(start_color="2F5496", end_color="2F5496", fill_type="solid")
+_HEADER_FILL   = PatternFill(start_color=BLUE_HEADER,  end_color=BLUE_HEADER,  fill_type="solid")
 
 _SUBTOTAL_FONT = Font(bold=True)
-_SUBTOTAL_FILL = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
+_SUBTOTAL_FILL = PatternFill(start_color="D9E1F2",     end_color="D9E1F2",     fill_type="solid")
 
 _GRANDTOT_FONT = Font(bold=True, color="FFFFFF")
-_GRANDTOT_FILL = PatternFill(start_color="2F5496", end_color="2F5496", fill_type="solid")
+_GRANDTOT_FILL = PatternFill(start_color=BLUE_HEADER,  end_color=BLUE_HEADER,  fill_type="solid")
 
-_PASS_FILL     = PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid")
-_FAIL_FILL     = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
-_NA_FILL       = PatternFill(start_color="EDEDED", end_color="EDEDED", fill_type="solid")
-_WARN_FILL     = PatternFill(start_color="FFEB9C", end_color="FFEB9C", fill_type="solid")
+_PASS_FILL     = PatternFill(start_color=GREEN_PASS,   end_color=GREEN_PASS,   fill_type="solid")
+_FAIL_FILL     = PatternFill(start_color=RED_FAIL,     end_color=RED_FAIL,     fill_type="solid")
+_NA_FILL       = PatternFill(start_color="EDEDED",     end_color="EDEDED",     fill_type="solid")
+_WARN_FILL     = PatternFill(start_color=YELLOW_WARN,  end_color=YELLOW_WARN,  fill_type="solid")
 
-_GRADE_FILLS = {
-    "A": _PASS_FILL,
-    "B": _PASS_FILL,
-    "C": _WARN_FILL,
-    "D": _FAIL_FILL,
-    "F": _FAIL_FILL,
-}
+_FILL_BY_COLOUR = {GREEN_PASS: _PASS_FILL, RED_FAIL: _FAIL_FILL, YELLOW_WARN: _WARN_FILL}
+_GRADE_FILLS    = {g: _FILL_BY_COLOUR[c] for g, c in GRADE_COLOUR.items()}
 
 # Hyperlink fonts
 _LINK_FONT     = Font(color="0563C1", underline="single")
@@ -37,6 +34,9 @@ _SUBTOTAL_LINK = Font(bold=True, color="0563C1", underline="single")
 _GRANDTOT_LINK = Font(bold=True, color="FFFFFF", underline="single")
 
 # ── Column headers ─────────────────────────────────────────────────────────────
+_MAX_COL_WIDTH     = 60
+_COL_WIDTH_PADDING = 4
+
 _PIVOT_HEADERS = ["Assignment Group", "State", "PASS", "FAIL", "NA", "Total"]
 
 _SUMMARY_HEADERS = [
@@ -50,6 +50,11 @@ _DETAIL_HEADERS = [
     "Check Name", "Check Status", "Mandatory",
     "Message", "Fix", "Priority", "Created On", "Resolved At",
 ]
+
+# Column indices derived from header position so insertions stay correct
+_COL_QC_STATUS = _SUMMARY_HEADERS.index("QC Status") + 1   # 4
+_COL_GRADE     = _SUMMARY_HEADERS.index("Grade") + 1        # 5
+_COL_FAILED    = _SUMMARY_HEADERS.index("Failed") + 1       # 11
 
 
 # ── Public API ─────────────────────────────────────────────────────────────────
@@ -104,11 +109,11 @@ def _build_pivot(
     pair_anchor: dict[tuple, int],
     group_anchor: dict[str, int],
 ) -> None:
-    agg: dict[tuple, dict] = defaultdict(lambda: {"PASS": 0, "FAIL": 0, "NA": 0})
+    agg: dict[tuple, dict] = defaultdict(lambda: {PASS: 0, FAIL: 0, NA: 0})
     for r in records:
         key = (r.get("assignment_group", ""), r.get("state", ""))
         status = r.get("check_status", "")
-        if status in ("PASS", "FAIL", "NA"):
+        if status in (PASS, FAIL, NA):
             agg[key][status] += 1
 
     sorted_keys = sorted(agg.keys())
@@ -128,9 +133,9 @@ def _build_pivot(
             group_pass = group_fail = group_na = 0
 
         current_group = group
-        passes = agg[(group, state)]["PASS"]
-        fails  = agg[(group, state)]["FAIL"]
-        nas    = agg[(group, state)]["NA"]
+        passes = agg[(group, state)][PASS]
+        fails  = agg[(group, state)][FAIL]
+        nas    = agg[(group, state)][NA]
         group_pass += passes
         group_fail += fails
         group_na   += nas
@@ -244,14 +249,14 @@ def _build_summary(ws, records: list[dict], incident_status: dict[str, str]) -> 
             cell.hyperlink = data["ticket_url"]
             cell.font = _LINK_FONT
 
-        _colour_cell(ws.cell(row=row_idx, column=4), data["ticket_status"])
+        _colour_cell(ws.cell(row=row_idx, column=_COL_QC_STATUS), data["ticket_status"])
 
         grade = data["grade"]
         if grade and grade in _GRADE_FILLS:
-            ws.cell(row=row_idx, column=5).fill = _GRADE_FILLS[grade]
+            ws.cell(row=row_idx, column=_COL_GRADE).fill = _GRADE_FILLS[grade]
 
         if data["summary_failed"] and int(data["summary_failed"]) > 0:
-            ws.cell(row=row_idx, column=11).fill = _FAIL_FILL
+            ws.cell(row=row_idx, column=_COL_FAILED).fill = _FAIL_FILL
 
     _finalise(ws)
 
@@ -289,11 +294,11 @@ def _write_header(ws, headers: list[str]) -> None:
 
 
 def _colour_cell(cell, status: str | None) -> None:
-    if status in ("PASS", "Success"):
+    if status in (PASS, SUCCESS):
         cell.fill = _PASS_FILL
-    elif status in ("FAIL", "Failure"):
+    elif status in (FAIL, FAILURE):
         cell.fill = _FAIL_FILL
-    elif status == "NA":
+    elif status == NA:
         cell.fill = _NA_FILL
 
 
@@ -301,4 +306,4 @@ def _finalise(ws) -> None:
     ws.freeze_panes = "A2"
     for col in ws.columns:
         max_len = max((len(str(cell.value or "")) for cell in col), default=0)
-        ws.column_dimensions[get_column_letter(col[0].column)].width = min(max_len + 4, 60)
+        ws.column_dimensions[get_column_letter(col[0].column)].width = min(max_len + _COL_WIDTH_PADDING, _MAX_COL_WIDTH)

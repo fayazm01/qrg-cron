@@ -3,9 +3,17 @@
 
 | Field | Value |
 |-------|-------|
-| Document Version | 1.0 |
-| Date | 2026-07-20 |
-| Status | Draft for Review |
+| Document Version | 1.2 |
+| Date | 2026-07-30 |
+| Status | Updated — reflects delivered system |
+
+### Revision History
+
+| Version | Change |
+|---------|--------|
+| 1.0 | Initial draft |
+| 1.1 | Flow 3/4/5/6 updated: API calls are per group (not Cartesian product), state filter applied post-call; attachment is `.xlsx` not `.csv`; email body includes quality stats; audit row written after each run |
+| 1.2 | Flow 2: SMTP startup validation step added; Flow 3: API calls reverted to per-(group,state) pair with state in payload; post-call state filter step removed; enabled flag re-check at fire time noted; EMAIL_FAILED audit status added |
 
 ---
 
@@ -44,6 +52,8 @@ Service process starts (python main.py)
   │
   ├─► Load environment variables from .env
   ├─► Initialise logging
+  ├─► Validate SMTP config (SMTP_HOST, SMTP_SENDER must be set)
+  │     └─► [MISSING] → Log error, exit process (code 1)
   ├─► Connect to PostgreSQL
   │     └─► [FAILURE] → Log error, exit process (no silent start)
   │
@@ -70,39 +80,42 @@ APScheduler fires job at scheduled time
   │
   ├─► Re-fetch latest config from DB for this job_id
   │
+  ├─► Check config.enabled — if False, log JOB_SKIPPED and return immediately
+  │
   ├─► Parse config_context:
   │     ├─ assignment_groups = ["GBL-ELSP", "GBL-ELSP L2"]
   │     ├─ statuses          = ["New", "Open", "In Progress"]
   │     └─ recipients        = ["user@domain.com"]
   │
-  ├─► Compute pairs (Cartesian product):
-  │     (GBL-ELSP     × New),  (GBL-ELSP     × Open),  (GBL-ELSP     × In Progress)
-  │     (GBL-ELSP L2  × New),  (GBL-ELSP L2  × Open),  (GBL-ELSP L2  × In Progress)
-  │     → 6 API calls total
+  ├─► Build pairs = Cartesian product (2 groups × 3 statuses = 6 API calls total)
   │
-  ├─► For each pair (GBL-ELSP, New):
-  │     ├─ Build payload: { assignment_group: "GBL-ELSP", state: "New", ... }
-  │     ├─ POST to Quality Check API
-  │     ├─ Receive JSON response (list of ticket records)
-  │     └─ Append records to result set
+  ├─► For each (group, state) pair:
+  │     ├─ POST { assignment_group: "GBL-ELSP", state: "New" } to Quality Check API
+  │     ├─ Receive JSON response (tickets for that group+state)
+  │     └─ Flatten and append records to result set
+  │     ├─ POST { assignment_group: "GBL-ELSP", state: "Open" }  ... etc
+  │     └─ (repeat for all 6 pairs)
   │
-  ├─► (Repeat for remaining 5 pairs)
-  │
-  ├─► Merge all records into one in-memory CSV
-  │     └─ Headers from API response keys
-  │     └─ One row per ticket record
+  ├─► Build three-sheet Excel report in memory
+  │     ├─ Pivot sheet:   PASS/FAIL/NA counts by group and state
+  │     ├─ Summary sheet: one row per ticket with grade, quality%, score
+  │     └─ Details sheet: one row per check result
   │
   ├─► Send email:
   │     ├─ To:      user@domain.com
   │     ├─ Subject: "QRG Quality Report — QRG_CRON_001 — 2026-07-20 05:05 UTC"
-  │     ├─ Body:    "Run complete. 87 records. 6/6 pairs succeeded."
-  │     └─ Attach:  QRG_CRON_001_2026-07-20_0505.csv
+  │     ├─ Body:    Groups: 2/2 fetched | Tickets: 52 | Passed: 38 | Pass Rate: 73%
+  │     │           Avg Quality: 74.5% | Grades: A:5 B:12 C:20 D:10 F:5
+  │     │           [per-group table] | See attachment for full details.
+  │     └─ Attach:  QRG_CRON_001_2026-07-20_0505.xlsx
   │
   ├─► Update DB:
   │     ├─ last_run_at = 2026-07-20 05:05:42 UTC
   │     └─ next_run_at = 2026-07-20 06:05:00 UTC
   │
-  └─► Log: "Job QRG_CRON_001 complete. 87 records. 0 pairs failed."
+  ├─► Write audit row to qrg_cron_jobs (status=COMPLETED — all pairs ok, email sent)
+  │
+  └─► Log: "event=JOB_COMPLETE job_name=QRG_CRON_001 total_records=87 failed_pairs=0"
 ```
 
 ---
@@ -114,28 +127,26 @@ APScheduler fires job at scheduled time
 ```
 APScheduler fires job
   │
-  ├─► (Same config load and pair computation as Flow 3)
+  ├─► (Same config load as Flow 3)
   │
-  ├─► For each pair:
-  │     ├─ (GBL-ELSP, New)          → SUCCESS → 34 records appended
-  │     ├─ (GBL-ELSP, Open)         → FAILURE → HTTP 503 received
-  │     │     └─► Log: "FAILED pair (GBL-ELSP, Open) — HTTP 503 Service Unavailable"
-  │     │     └─► Skip this pair, continue
-  │     ├─ (GBL-ELSP, In Progress)  → SUCCESS → 12 records appended
-  │     ├─ (GBL-ELSP L2, New)       → SUCCESS → 19 records appended
-  │     ├─ (GBL-ELSP L2, Open)      → SUCCESS → 8 records appended
-  │     └─ (GBL-ELSP L2, In Progress) → SUCCESS → 14 records appended
+  ├─► For each (group, state) pair (6 total):
+  │     ├─ (GBL-ELSP, New)     → SUCCESS → records appended
+  │     ├─ (GBL-ELSP L2, New)  → FAILURE → HTTP 503 received
+  │     │     └─► Log: "event=API_FAILURE group=GBL-ELSP L2 state=New error=HTTP 503 ..."
+  │     │     └─► Append (group, state, error) to failed_pairs; continue
+  │     └─ (remaining pairs) → each processed independently
   │
-  ├─► Result set: 87 records (from 5 of 6 pairs)
-  │
-  ├─► Build CSV from 87 records
+  ├─► Build Excel report from available records
   │
   ├─► Send email:
   │     ├─ To:      user@domain.com
-  │     ├─ Subject: "QRG Quality Report — QRG_CRON_001 — 2026-07-20 05:05 UTC"
-  │     ├─ Body:    "Run complete. 87 records from 5/6 pairs.
-  │     │            Skipped: (GBL-ELSP, Open) — HTTP 503."
-  │     └─ Attach:  QRG_CRON_001_2026-07-20_0505.csv
+  │     ├─ Subject: "QRG Quality Report — QRG_CRON_001 — 2026-07-20 05:05 UTC [PARTIAL]"
+  │     ├─ Body:    Groups: 1/2 fetched (1 failed) | Tickets: 34 | ...
+  │     │           Groups not fetched: GBL-ELSP L2 — HTTP 503 Service Unavailable
+  │     └─ Attach:  QRG_CRON_001_2026-07-20_0505.xlsx
+  │
+  ├─► Write audit row to qrg_cron_jobs (status=COMPLETED — ≥1 pair succeeded, email sent)
+  │         [status=EMAIL_FAILED if email delivery failed]
   │
   └─► Update DB and log failure summary
 ```
@@ -149,20 +160,22 @@ APScheduler fires job
 ```
 APScheduler fires job
   │
-  ├─► All (group, status) pairs → FAILURE (network outage / API down)
+  ├─► All groups → FAILURE (network outage / API down)
   │     └─► All failures logged individually
   │
-  ├─► Result set: empty (0 records)
+  ├─► Result set: empty (0 records after filter)
   │
-  ├─► No CSV generated
+  ├─► No Excel report generated
   │
   ├─► Send notification email (no attachment):
   │     ├─ To:      user@domain.com
   │     ├─ Subject: "QRG Quality Report — QRG_CRON_001 — 2026-07-20 05:05 UTC [NO DATA]"
-  │     └─ Body:    "All 6 API calls failed. No report generated.
-  │                  Please check the Quality Check API and review logs."
+  │     └─ Body:    "All API calls failed — no report was generated.
+  │                  Please check QC API availability and review the application logs."
   │
-  └─► Update last_run_at; log: "Job QRG_CRON_001 — 0 records, 6 pairs failed."
+  ├─► Write audit row to qrg_cron_jobs (status=FAILED)
+  │
+  └─► Update last_run_at; log: "event=JOB_COMPLETE ... total_records=0 failed_groups=2"
 ```
 
 ---
@@ -176,12 +189,16 @@ Recipient receives email in inbox
   │
   ├─► Opens email
   │     ├─ Subject: "QRG Quality Report — QRG_CRON_001 — 2026-07-20 05:05 UTC"
-  │     └─ Body: summary of records and any skipped pairs
+  │     └─ Body (HTML): tiles showing Tickets Reviewed / Passed / Failed / Pass Rate,
+  │                     Avg Quality score, grade distribution pills (A–F),
+  │                     per-group PASS/FAIL/Total/Avg Quality table,
+  │                     and a link to the attached file for full details
   │
-  ├─► Downloads attachment: QRG_CRON_001_2026-07-20_0505.csv
-  │
-  ├─► Opens CSV in Excel / BI tool
-  │     └─ Reviews ticket quality findings per row
+  ├─► Opens attachment: QRG_CRON_001_2026-07-20_0505.xlsx
+  │     ├─ Pivot sheet opens by default
+  │     │     └─ Click group/state label → jumps to matching rows in Details
+  │     ├─ Summary sheet: one row per ticket with grade and quality score
+  │     └─ Details sheet: one row per check result with fix hints
   │
   └─► Takes action in ServiceNow on flagged tickets
 ```
@@ -201,4 +218,6 @@ Admin notifies Platform Team to restart the service
 Service restarts
   └─► Does NOT register QRG_CRON_001 (enabled = FALSE)
   └─► Job no longer fires
+
+> **Note:** If a job is disabled in the DB between restarts without restarting the service, the registered APScheduler job will still fire at its scheduled time. However, `execute()` re-fetches the config from DB at fire time and performs an early exit if `config.enabled is False` — no report is generated and no email is sent.
 ```

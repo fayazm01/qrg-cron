@@ -2,6 +2,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import logging
+import re
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,7 @@ class JobConfig:
         if not self.recipients:
             raise ValueError("recipients is empty")
         for addr in self.recipients:
-            if "@" not in addr:
+            if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", addr):
                 raise ValueError(f"Invalid recipient email: {addr!r}")
         if not self.assignment_groups:
             raise ValueError("assignment_group is empty")
