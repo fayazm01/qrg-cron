@@ -30,49 +30,41 @@ def execute(job_id: int) -> None:
 
     logger.info("event=JOB_START job_id=%d job_name=%s", config.id, config.job_name)
 
-    groups = list(config.assignment_groups)
+    pairs = [(g, s) for g in config.assignment_groups for s in config.statuses]
     api_client = QCApiClient()
     all_records: list[dict] = []
-    failed_groups: list[tuple[str, str]] = []
+    failed_pairs: list[tuple[str, str, str]] = []
     api_success_total = 0
     api_ticket_total  = 0
 
-    for group in groups:
+    for group, state in pairs:
         try:
-            records, sc, tot = api_client.call(group)
+            records, sc, tot = api_client.call(group, state)
             all_records.extend(records)
             api_success_total += sc
             api_ticket_total  += tot
             logger.info(
-                "event=API_SUCCESS job_name=%s group=%s records=%d success=%d total=%d",
-                config.job_name, group, len(records), sc, tot,
+                "event=API_SUCCESS job_name=%s group=%s state=%s records=%d success=%d total=%d",
+                config.job_name, group, state, len(records), sc, tot,
             )
         except Exception as e:
             logger.error(
-                "event=API_FAILURE job_name=%s group=%s error=%s",
-                config.job_name, group, e,
+                "event=API_FAILURE job_name=%s group=%s state=%s error=%s",
+                config.job_name, group, state, e,
             )
-            failed_groups.append((group, str(e)))
-
-    allowed_states = set(config.statuses)
-    before = len(all_records)
-    all_records = [r for r in all_records if r.get("state") in allowed_states]
-    logger.info(
-        "event=STATE_FILTER job_name=%s allowed=%s before=%d after=%d",
-        config.job_name, sorted(allowed_states), before, len(all_records),
-    )
+            failed_pairs.append((group, state, str(e)))
 
     report_bytes = report_builder.build(all_records)
     run_ts_display = run_time.strftime("%Y-%m-%d %H:%M")
     subject = f"QRG Quality Report — {config.job_name} — {run_ts_display} UTC"
     if not report_bytes:
         subject += " [NO DATA]"
-    elif failed_groups:
+    elif failed_pairs:
         subject += " [PARTIAL]"
 
     filename = f"{config.job_name}_{run_time.strftime('%Y-%m-%d_%H%M')}.xlsx"
     body_plain, body_html = _build_body(
-        config.job_name, run_time, all_records, groups, failed_groups,
+        config.job_name, run_time, all_records, pairs, failed_pairs,
         api_success_total, api_ticket_total,
     )
 
@@ -98,11 +90,11 @@ def execute(job_id: int) -> None:
 
     completed_at = datetime.now(timezone.utc)
     _update_timestamps(db, config, run_time)
-    _log_job_run(db, config, run_time, completed_at, all_records, groups, failed_groups)
+    _log_job_run(db, config, run_time, completed_at, all_records, pairs, failed_pairs)
 
     logger.info(
-        "event=JOB_COMPLETE job_id=%d job_name=%s total_records=%d failed_groups=%d",
-        config.id, config.job_name, len(all_records), len(failed_groups),
+        "event=JOB_COMPLETE job_id=%d job_name=%s total_records=%d failed_pairs=%d",
+        config.id, config.job_name, len(all_records), len(failed_pairs),
     )
 
 
@@ -110,13 +102,13 @@ def _build_body(
     job_name: str,
     run_time: datetime,
     all_records: list[dict],
-    groups: list[str],
-    failed_groups: list[tuple[str, str]],
+    pairs: list[tuple[str, str]],
+    failed_pairs: list[tuple[str, str, str]],
     api_success_total: int,
     api_ticket_total: int,
 ) -> tuple[str, str]:
     run_ts = run_time.strftime("%Y-%m-%d %H:%M:%S")
-    successful_groups = len(groups) - len(failed_groups)
+    successful_pairs = len(pairs) - len(failed_pairs)
 
     # Ticket counts from API response totals
     total_tickets  = api_ticket_total
@@ -165,7 +157,7 @@ def _build_body(
     }
 
     args = (
-        job_name, run_ts, successful_groups, groups, failed_groups,
+        job_name, run_ts, successful_pairs, pairs, failed_pairs,
         total_tickets, passed_tickets, failed_tickets, pass_rate,
         group_stats, all_records, grading_stats,
     )
@@ -178,9 +170,9 @@ _GRADE_LABELS = {"A": "Excellent", "B": "Good", "C": "Average", "D": "Needs Impr
 def _build_plain(
     job_name: str,
     run_ts: str,
-    successful_groups: int,
-    groups: list[str],
-    failed_groups: list[tuple[str, str]],
+    successful_pairs: int,
+    pairs: list[tuple[str, str]],
+    failed_pairs: list[tuple[str, str, str]],
     total_tickets: int,
     passed_tickets: int,
     failed_tickets: int,
@@ -189,14 +181,14 @@ def _build_plain(
     all_records: list[dict],
     grading_stats: dict,
 ) -> str:
-    groups_note = f"  ({len(failed_groups)} failed)" if failed_groups else ""
+    pairs_note = f"  ({len(failed_pairs)} failed)" if failed_pairs else ""
     avg_q = grading_stats["avg_quality"]
     avg_q_str = f"{avg_q:.1f}%" if avg_q is not None else "N/A"
 
     lines = [
         f"QRG Quality Check Report — {job_name}",
         f"Run Time    : {run_ts} UTC",
-        f"Groups      : {successful_groups} / {len(groups)} fetched{groups_note}",
+        f"Pairs       : {successful_pairs} / {len(pairs)} fetched{pairs_note}",
         f"Tickets     : {total_tickets} reviewed — {passed_tickets} passed, "
         f"{failed_tickets} failed ({pass_rate} pass rate)",
         f"Avg Quality : {avg_q_str}",
@@ -228,10 +220,10 @@ def _build_plain(
             f"{'GRAND TOTAL':<{col}} {grand_p:>6} {grand_f:>6} {grand_p + grand_f:>7} {avg_q_str:>12}"
         )
 
-    if failed_groups:
-        lines.append("\nGroups not fetched (API error):")
-        for group, error in failed_groups:
-            lines.append(f"  - {group}: {error}")
+    if failed_pairs:
+        lines.append("\nPairs not fetched (API error):")
+        for group, state, error in failed_pairs:
+            lines.append(f"  - ({group}, {state}): {error}")
 
     if all_records:
         lines.append(
@@ -259,9 +251,9 @@ _GRADE_STYLES = {
 def _build_html(
     job_name: str,
     run_ts: str,
-    successful_groups: int,
-    groups: list[str],
-    failed_groups: list[tuple[str, str]],
+    successful_pairs: int,
+    pairs: list[tuple[str, str]],
+    failed_pairs: list[tuple[str, str, str]],
     total_tickets: int,
     passed_tickets: int,
     failed_tickets: int,
@@ -270,9 +262,9 @@ def _build_html(
     all_records: list[dict],
     grading_stats: dict,
 ) -> str:
-    groups_note = (
-        f'<span style="color:#C00000;font-size:12px;"> ({len(failed_groups)} failed)</span>'
-        if failed_groups else ""
+    pairs_note = (
+        f'<span style="color:#C00000;font-size:12px;"> ({len(failed_pairs)} failed)</span>'
+        if failed_pairs else ""
     )
     fail_tile_bg = "background:#FFC7CE;" if failed_tickets > 0 else ""
     fail_lbl_clr = "#9C0006" if failed_tickets > 0 else "#666"
@@ -367,14 +359,14 @@ def _build_html(
         )
 
     failed_section = ""
-    if failed_groups:
+    if failed_pairs:
         items = "".join(
-            f'<li style="margin:4px 0;"><code>{g}</code> &mdash; {e}</li>'
-            for g, e in failed_groups
+            f'<li style="margin:4px 0;"><code>({g}, {s})</code> &mdash; {e}</li>'
+            for g, s, e in failed_pairs
         )
         failed_section = (
             '<div style="margin:20px 0;padding:12px 16px;background:#FFF3CD;border-left:4px solid #FFA500;">'
-            '<strong style="color:#856404;">Groups not fetched (API error):</strong>'
+            '<strong style="color:#856404;">Pairs not fetched (API error):</strong>'
             f'<ul style="margin:8px 0 0 0;padding-left:20px;">{items}</ul>'
             '</div>'
         )
@@ -413,8 +405,8 @@ def _build_html(
     <td>{run_ts} UTC</td>
   </tr>
   <tr>
-    <td style="color:#666;padding-right:16px;">Groups Fetched</td>
-    <td>{successful_groups} / {len(groups)}{groups_note}</td>
+    <td style="color:#666;padding-right:16px;">Pairs Fetched</td>
+    <td>{successful_pairs} / {len(pairs)}{pairs_note}</td>
   </tr>
 </table>
 
@@ -456,11 +448,11 @@ def _log_job_run(
     started_at: datetime,
     completed_at: datetime,
     all_records: list[dict],
-    groups: list[str],
-    failed_groups: list[tuple[str, str]],
+    pairs: list[tuple[str, str]],
+    failed_pairs: list[tuple[str, str, str]],
 ) -> None:
-    total = len(groups)
-    failed = len(failed_groups)
+    total = len(pairs)
+    failed = len(failed_pairs)
     successful = total - failed
 
     if successful == 0:
@@ -469,15 +461,15 @@ def _log_job_run(
         status = "COMPLETED"
 
     payload = {
-        "total_groups":      total,
-        "successful_groups": successful,
-        "failed_groups":     [{"group": g} for g, _ in failed_groups],
-        "total_records":     len(all_records),
+        "total_pairs":      total,
+        "successful_pairs": successful,
+        "failed_pairs":     [{"group": g, "state": s} for g, s, _ in failed_pairs],
+        "total_records":    len(all_records),
     }
 
     error_message = (
-        "; ".join(f"{g}: {e}" for g, e in failed_groups)
-        if failed_groups else None
+        "; ".join(f"({g}, {s}): {e}" for g, s, e in failed_pairs)
+        if failed_pairs else None
     )
 
     scheduled_at = croniter(config.cron_expression, started_at).get_prev(datetime)

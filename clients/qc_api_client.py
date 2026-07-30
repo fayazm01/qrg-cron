@@ -16,12 +16,12 @@ class QCApiClient:
         self.base_url = os.getenv("QC_API_BASE_URL", "").rstrip("/")
         self.timeout = int(os.getenv("QC_API_TIMEOUT", "60"))
 
-    def call(self, assignment_group: str) -> list[dict]:
-        payload = {"assignment_group": assignment_group}
+    def call(self, assignment_group: str, state: str) -> tuple[list[dict], int, int]:
+        payload = {"assignment_group": assignment_group, "state": state}
 
         logger.info(
-            "event=API_CALL assignment_group=%r payload=%s",
-            assignment_group, payload,
+            "event=API_CALL assignment_group=%r state=%r payload=%s",
+            assignment_group, state, payload,
         )
 
         try:
@@ -62,16 +62,16 @@ class QCApiClient:
             )
 
         logger.info(
-            "event=API_RESPONSE assignment_group=%r total=%s success=%s failure=%s api_status=%r",
-            assignment_group,
+            "event=API_RESPONSE assignment_group=%r state=%r total=%s success=%s failure=%s api_status=%r",
+            assignment_group, state,
             data.get("total"), data.get("success_count"), data.get("failure_count"),
             data.get("status"),
         )
 
-        rows = self._flatten(data, assignment_group)
+        rows = self._flatten(data, assignment_group, state)
         return rows, data.get("success_count", 0), data.get("total", 0)
 
-    def _flatten(self, data: dict, assignment_group: str) -> list[dict]:
+    def _flatten(self, data: dict, assignment_group: str, state: str) -> list[dict]:
         rows = []
         for ticket in data.get("results", []):
             if ticket.get("status") != "Success":
