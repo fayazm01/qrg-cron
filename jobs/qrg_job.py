@@ -32,20 +32,18 @@ _GRADE_STYLES = {
 
 @dataclass
 class RunStats:
-    job_name:        str
-    run_ts:          str
-    pairs:           list
-    failed_pairs:    list
+    job_name:         str
+    run_ts:           str
+    pairs:            list
+    failed_pairs:     list
     successful_pairs: int
-    total_tickets:   int
-    passed_tickets:  int
-    failed_tickets:  int
-    pass_rate:       str
-    group_stats:     dict
-    grand_pass:      int
-    grand_fail:      int
-    all_records:     list
-    grading_stats:   dict
+    total_tickets:    int
+    all_pass_tickets: int
+    mixed_tickets:    int
+    all_fail_tickets: int
+    group_stats:      dict
+    all_records:      list
+    grading_stats:    dict
 
 
 # ── Public entry point ─────────────────────────────────────────────────────────
@@ -106,7 +104,6 @@ def execute(job_id: int) -> None:
     filename = f"{config.job_name}_{run_time.strftime(_FMT_FILE)}.xlsx"
     body_plain, body_html = _build_body(
         config.job_name, run_time, all_records, pairs, failed_pairs,
-        api_success_total, api_ticket_total,
     )
 
     email_ok = True
@@ -141,23 +138,68 @@ def _compute_run_stats(
     all_records: list[dict],
     pairs: list[tuple[str, str]],
     failed_pairs: list[tuple[str, str, str]],
-    api_success_total: int,
-    api_ticket_total: int,
 ) -> RunStats:
-    run_ts            = run_time.strftime(_FMT_LOG)
-    successful_pairs  = len(pairs) - len(failed_pairs)
-    total_tickets     = api_ticket_total
-    passed_tickets    = api_success_total
-    failed_tickets    = total_tickets - passed_tickets
-    pass_rate         = f"{passed_tickets / total_tickets:.0%}" if total_tickets else "N/A"
+    run_ts           = run_time.strftime(_FMT_LOG)
+    successful_pairs = len(pairs) - len(failed_pairs)
 
-    group_stats: dict[str, dict] = defaultdict(lambda: {PASS: 0, FAIL: 0, "quality": []})
+    # ── Overall ticket classification ─────────────────────────────────────────
+    # Collect all check statuses per unique ticket across all records
+    ticket_statuses: dict[str, set] = defaultdict(set)
+    all_ticket_numbers: set[str]    = set()
     for r in all_records:
-        grp = r.get("assignment_group", "Unknown")
-        cs  = r.get("check_status", "")
+        tn = r.get("ticket_number", "")
+        if not tn:
+            continue
+        all_ticket_numbers.add(tn)
+        cs = r.get("check_status", "")
         if cs in (PASS, FAIL):
-            group_stats[grp][cs] += 1
+            ticket_statuses[tn].add(cs)
 
+    total_tickets    = len(all_ticket_numbers)
+    all_pass_tickets = 0
+    mixed_tickets    = 0
+    all_fail_tickets = 0
+    for tn in all_ticket_numbers:
+        statuses = ticket_statuses.get(tn, set())
+        has_pass = PASS in statuses
+        has_fail = FAIL in statuses
+        if has_pass and not has_fail:
+            all_pass_tickets += 1
+        elif has_fail and not has_pass:
+            all_fail_tickets += 1
+        else:
+            mixed_tickets += 1
+
+    # ── Per-group ticket classification ───────────────────────────────────────
+    # Track check statuses per (ticket, group) pair and unique tickets per group
+    tg_statuses: dict[tuple[str, str], set] = defaultdict(set)
+    group_tickets:  dict[str, set[str]]     = defaultdict(set)
+    for r in all_records:
+        tn  = r.get("ticket_number", "")
+        grp = r.get("assignment_group", "Unknown")
+        if not tn:
+            continue
+        group_tickets[grp].add(tn)
+        cs = r.get("check_status", "")
+        if cs in (PASS, FAIL):
+            tg_statuses[(tn, grp)].add(cs)
+
+    group_stats: dict[str, dict] = {}
+    for grp, tickets in group_tickets.items():
+        g_all_pass = g_mixed = g_all_fail = 0
+        for tn in tickets:
+            statuses = tg_statuses.get((tn, grp), set())
+            has_pass = PASS in statuses
+            has_fail = FAIL in statuses
+            if has_pass and not has_fail:
+                g_all_pass += 1
+            elif has_fail and not has_pass:
+                g_all_fail += 1
+            else:
+                g_mixed += 1
+        group_stats[grp] = {"all_pass": g_all_pass, "mixed": g_mixed, "all_fail": g_all_fail}
+
+    # ── Grading stats ─────────────────────────────────────────────────────────
     ticket_grades: dict[str, dict] = {}
     for r in all_records:
         tn = r.get("ticket_number", "")
@@ -181,9 +223,6 @@ def _compute_run_stats(
     avg_quality       = sum(quality_all) / len(quality_all) if quality_all else None
     group_avg_quality = {g: sum(v) / len(v) for g, v in group_quality.items()}
 
-    grand_pass = sum(s[PASS] for s in group_stats.values())
-    grand_fail = sum(s[FAIL] for s in group_stats.values())
-
     return RunStats(
         job_name=job_name,
         run_ts=run_ts,
@@ -191,12 +230,10 @@ def _compute_run_stats(
         failed_pairs=failed_pairs,
         successful_pairs=successful_pairs,
         total_tickets=total_tickets,
-        passed_tickets=passed_tickets,
-        failed_tickets=failed_tickets,
-        pass_rate=pass_rate,
-        group_stats=dict(group_stats),
-        grand_pass=grand_pass,
-        grand_fail=grand_fail,
+        all_pass_tickets=all_pass_tickets,
+        mixed_tickets=mixed_tickets,
+        all_fail_tickets=all_fail_tickets,
+        group_stats=group_stats,
         all_records=all_records,
         grading_stats={
             "grade_counts":      dict(grade_counts),
@@ -212,13 +249,8 @@ def _build_body(
     all_records: list[dict],
     pairs: list[tuple[str, str]],
     failed_pairs: list[tuple[str, str, str]],
-    api_success_total: int,
-    api_ticket_total: int,
 ) -> tuple[str, str]:
-    stats = _compute_run_stats(
-        job_name, run_time, all_records, pairs, failed_pairs,
-        api_success_total, api_ticket_total,
-    )
+    stats = _compute_run_stats(job_name, run_time, all_records, pairs, failed_pairs)
     return _build_plain(stats), _build_html(stats)
 
 
@@ -233,8 +265,8 @@ def _build_plain(stats: RunStats) -> str:
         f"QRG Quality Check Report — {stats.job_name}",
         f"Run Time    : {stats.run_ts} UTC",
         f"Pairs       : {stats.successful_pairs} / {len(stats.pairs)} fetched{pairs_note}",
-        f"Tickets     : {stats.total_tickets} reviewed — {stats.passed_tickets} passed, "
-        f"{stats.failed_tickets} failed ({stats.pass_rate} pass rate)",
+        f"Tickets     : {stats.total_tickets} total — {stats.all_pass_tickets} all passed, "
+        f"{stats.mixed_tickets} mixed, {stats.all_fail_tickets} all failed",
         f"Avg Quality : {avg_q_str}",
     ]
 
@@ -249,18 +281,25 @@ def _build_plain(stats: RunStats) -> str:
         col               = _PLAIN_GROUP_COL_WIDTH
         group_avg_quality = stats.grading_stats["group_avg_quality"]
         lines.append(
-            f"\n{'Assignment Group':<{col}} {'PASS':>6} {'FAIL':>6} {'Total':>7} {'Avg Quality':>12}"
+            f"\n{'Assignment Group':<{col}} {'All Passed':>11} {'Mixed':>7} {'All Failed':>11} {'Total':>7} {'Avg Quality':>12}"
         )
-        lines.append(f"{'-' * col} {'------':>6} {'------':>6} {'-------':>7} {'------------':>12}")
+        lines.append(f"{'-' * col} {'-----------':>11} {'-------':>7} {'-----------':>11} {'-------':>7} {'------------':>12}")
+        grand_all_pass = grand_mixed = grand_all_fail = 0
         for grp in sorted(stats.group_stats):
-            p      = stats.group_stats[grp][PASS]
-            f_     = stats.group_stats[grp][FAIL]
+            g         = stats.group_stats[grp]
+            ap        = g["all_pass"]
+            mx        = g["mixed"]
+            af        = g["all_fail"]
+            total_grp = ap + mx + af
+            grand_all_pass += ap
+            grand_mixed    += mx
+            grand_all_fail += af
             aq     = group_avg_quality.get(grp)
             aq_str = f"{aq:.1f}%" if aq is not None else "N/A"
-            lines.append(f"{grp:<{col}} {p:>6} {f_:>6} {p + f_:>7} {aq_str:>12}")
+            lines.append(f"{grp:<{col}} {ap:>11} {mx:>7} {af:>11} {total_grp:>7} {aq_str:>12}")
+        grand_total = grand_all_pass + grand_mixed + grand_all_fail
         lines.append(
-            f"{'GRAND TOTAL':<{col}} {stats.grand_pass:>6} {stats.grand_fail:>6} "
-            f"{stats.grand_pass + stats.grand_fail:>7} {avg_q_str:>12}"
+            f"{'GRAND TOTAL':<{col}} {grand_all_pass:>11} {grand_mixed:>7} {grand_all_fail:>11} {grand_total:>7} {avg_q_str:>12}"
         )
 
     if stats.failed_pairs:
@@ -285,26 +324,27 @@ def _build_plain(stats: RunStats) -> str:
 # ── HTML renderer sub-functions ────────────────────────────────────────────────
 
 def _render_metric_tiles(stats: RunStats) -> str:
-    fail_tile_bg = f"background:#{RED_FAIL};" if stats.failed_tickets > 0 else ""
-    fail_lbl_clr = "#9C0006" if stats.failed_tickets > 0 else "#666"
-    fail_num_clr = "#9C0006" if stats.failed_tickets > 0 else "#333"
+    mixed_bg  = f"background:#{YELLOW_WARN};" if stats.mixed_tickets > 0 else ""
+    mixed_clr = "#7D6608" if stats.mixed_tickets > 0 else "#666"
+    fail_bg   = f"background:#{RED_FAIL};"   if stats.all_fail_tickets > 0 else ""
+    fail_clr  = "#9C0006" if stats.all_fail_tickets > 0 else "#666"
     return (
         f'<table cellspacing="8" cellpadding="0" style="width:100%;margin-bottom:4px;"><tr>'
         f'<td style="padding:16px;border:1px solid #ddd;text-align:center;width:24%;">'
-        f'<div style="font-size:11px;color:#666;text-transform:uppercase;letter-spacing:0.5px;">Tickets Reviewed</div>'
+        f'<div style="font-size:11px;color:#666;text-transform:uppercase;letter-spacing:0.5px;">Total Tickets</div>'
         f'<div style="font-size:28px;font-weight:bold;color:#333;margin-top:4px;">{stats.total_tickets}</div>'
         f'</td>'
         f'<td style="padding:16px;border:1px solid #ddd;text-align:center;width:24%;background:#{GREEN_PASS};">'
-        f'<div style="font-size:11px;color:#375623;text-transform:uppercase;letter-spacing:0.5px;">Passed</div>'
-        f'<div style="font-size:28px;font-weight:bold;color:#375623;margin-top:4px;">{stats.passed_tickets}</div>'
+        f'<div style="font-size:11px;color:#375623;text-transform:uppercase;letter-spacing:0.5px;">All Checks Passed</div>'
+        f'<div style="font-size:28px;font-weight:bold;color:#375623;margin-top:4px;">{stats.all_pass_tickets}</div>'
         f'</td>'
-        f'<td style="padding:16px;border:1px solid #ddd;text-align:center;width:24%;{fail_tile_bg}">'
-        f'<div style="font-size:11px;color:{fail_lbl_clr};text-transform:uppercase;letter-spacing:0.5px;">Failed</div>'
-        f'<div style="font-size:28px;font-weight:bold;color:{fail_num_clr};margin-top:4px;">{stats.failed_tickets}</div>'
+        f'<td style="padding:16px;border:1px solid #ddd;text-align:center;width:24%;{mixed_bg}">'
+        f'<div style="font-size:11px;color:{mixed_clr};text-transform:uppercase;letter-spacing:0.5px;">Mixed Results</div>'
+        f'<div style="font-size:28px;font-weight:bold;color:{mixed_clr};margin-top:4px;">{stats.mixed_tickets}</div>'
         f'</td>'
-        f'<td style="padding:16px;border:1px solid #ddd;text-align:center;width:24%;">'
-        f'<div style="font-size:11px;color:#666;text-transform:uppercase;letter-spacing:0.5px;">Pass Rate</div>'
-        f'<div style="font-size:28px;font-weight:bold;color:#2F5496;margin-top:4px;">{stats.pass_rate}</div>'
+        f'<td style="padding:16px;border:1px solid #ddd;text-align:center;width:24%;{fail_bg}">'
+        f'<div style="font-size:11px;color:{fail_clr};text-transform:uppercase;letter-spacing:0.5px;">All Checks Failed</div>'
+        f'<div style="font-size:28px;font-weight:bold;color:{fail_clr};margin-top:4px;">{stats.all_fail_tickets}</div>'
         f'</td>'
         f'</tr></table>'
     )
@@ -334,44 +374,58 @@ def _render_group_table(stats: RunStats) -> str:
     avg_q_str = f"{avg_q:.1f}%" if avg_q is not None else "N/A"
     group_avg = stats.grading_stats["group_avg_quality"]
 
-    rows = ""
+    rows             = ""
+    grand_all_pass   = grand_mixed = grand_all_fail = 0
     for grp in sorted(stats.group_stats):
-        p       = stats.group_stats[grp][PASS]
-        f_      = stats.group_stats[grp][FAIL]
-        fail_bg = f"background:#{RED_FAIL};" if f_ > 0 else ""
+        g         = stats.group_stats[grp]
+        ap        = g["all_pass"]
+        mx        = g["mixed"]
+        af        = g["all_fail"]
+        total_grp = ap + mx + af
+        grand_all_pass += ap
+        grand_mixed    += mx
+        grand_all_fail += af
+
         aq      = group_avg.get(grp)
         aq_str  = f"{aq:.1f}%" if aq is not None else "—"
         aq_clr  = (
-            "color:#375623;" if aq is not None and aq >= 70
-            else "color:#9C0006;" if aq is not None and aq < 50
+            "color:#666;"    if aq is None
+            else "color:#375623;" if aq >= 70
+            else "color:#9C0006;" if aq < 50
             else "color:#7D6608;"
         )
+        mixed_bg = f"background:#{YELLOW_WARN};" if mx > 0 else ""
+        fail_bg  = f"background:#{RED_FAIL};"    if af > 0 else ""
         rows += (
             f'<tr>'
             f'<td style="padding:6px 10px;border:1px solid #ddd;">{grp}</td>'
-            f'<td style="padding:6px 10px;border:1px solid #ddd;text-align:center;background:#{GREEN_PASS};">{p}</td>'
-            f'<td style="padding:6px 10px;border:1px solid #ddd;text-align:center;{fail_bg}">{f_}</td>'
-            f'<td style="padding:6px 10px;border:1px solid #ddd;text-align:center;">{p + f_}</td>'
+            f'<td style="padding:6px 10px;border:1px solid #ddd;text-align:center;background:#{GREEN_PASS};">{ap}</td>'
+            f'<td style="padding:6px 10px;border:1px solid #ddd;text-align:center;{mixed_bg}">{mx}</td>'
+            f'<td style="padding:6px 10px;border:1px solid #ddd;text-align:center;{fail_bg}">{af}</td>'
+            f'<td style="padding:6px 10px;border:1px solid #ddd;text-align:center;">{total_grp}</td>'
             f'<td style="padding:6px 10px;border:1px solid #ddd;text-align:center;font-weight:bold;{aq_clr}">{aq_str}</td>'
             f'</tr>'
         )
+    grand_total = grand_all_pass + grand_mixed + grand_all_fail
     rows += (
         f'<tr style="background:#2F5496;color:white;font-weight:bold;">'
         f'<td style="padding:6px 10px;border:1px solid #2F5496;">Grand Total</td>'
-        f'<td style="padding:6px 10px;border:1px solid #2F5496;text-align:center;">{stats.grand_pass}</td>'
-        f'<td style="padding:6px 10px;border:1px solid #2F5496;text-align:center;">{stats.grand_fail}</td>'
-        f'<td style="padding:6px 10px;border:1px solid #2F5496;text-align:center;">{stats.grand_pass + stats.grand_fail}</td>'
+        f'<td style="padding:6px 10px;border:1px solid #2F5496;text-align:center;">{grand_all_pass}</td>'
+        f'<td style="padding:6px 10px;border:1px solid #2F5496;text-align:center;">{grand_mixed}</td>'
+        f'<td style="padding:6px 10px;border:1px solid #2F5496;text-align:center;">{grand_all_fail}</td>'
+        f'<td style="padding:6px 10px;border:1px solid #2F5496;text-align:center;">{grand_total}</td>'
         f'<td style="padding:6px 10px;border:1px solid #2F5496;text-align:center;">{avg_q_str}</td>'
         f'</tr>'
     )
     return (
-        '<h3 style="color:#2F5496;margin:24px 0 8px 0;">Check Results by Assignment Group</h3>'
+        '<h3 style="color:#2F5496;margin:24px 0 8px 0;">Ticket Results by Assignment Group</h3>'
         '<table style="width:100%;border-collapse:collapse;font-size:14px;">'
         '<thead><tr style="background:#2F5496;color:white;">'
         '<th style="padding:8px 10px;text-align:left;border:1px solid #2F5496;">Assignment Group</th>'
-        '<th style="padding:8px 10px;text-align:center;border:1px solid #2F5496;">PASS</th>'
-        '<th style="padding:8px 10px;text-align:center;border:1px solid #2F5496;">FAIL</th>'
-        '<th style="padding:8px 10px;text-align:center;border:1px solid #2F5496;">Total Checks</th>'
+        '<th style="padding:8px 10px;text-align:center;border:1px solid #2F5496;">All Passed</th>'
+        '<th style="padding:8px 10px;text-align:center;border:1px solid #2F5496;">Mixed</th>'
+        '<th style="padding:8px 10px;text-align:center;border:1px solid #2F5496;">All Failed</th>'
+        '<th style="padding:8px 10px;text-align:center;border:1px solid #2F5496;">Total Tickets</th>'
         '<th style="padding:8px 10px;text-align:center;border:1px solid #2F5496;">Avg Quality</th>'
         f'</tr></thead><tbody>{rows}</tbody></table>'
     )
